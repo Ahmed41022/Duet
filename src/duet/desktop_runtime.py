@@ -28,6 +28,7 @@ from duet.core.device_status import DeviceStatus
 from duet.core.history import HistoryStore, TransferObserver
 from duet.core.outbox import Outbox, default_database
 from duet.core.pairing import PairingManager, PairingOffer, Session
+from duet.core.tls import TLSIdentity, prepare_tls, sharing_url
 from duet.server.app import create_app
 from duet.server.lifecycle import StopReason, install_lifecycle
 from duet.server.text import TEXT
@@ -54,12 +55,15 @@ class DesktopRuntime:
             else default_database().parent
         )
         self._settings_path = data / "desktop.json"
+        self._tls_directory = data / "tls"
         self._outbox = Outbox(data / "outbox.sqlite3")
         self._history = HistoryStore(data / "history.sqlite3")
         self._config = config or Config()
         self._port = port
         self._offer_ttl = offer_ttl
         self._bind: str | None = None
+        self._https = False
+        self._tls_identity: TLSIdentity | None = None
         self._networks: tuple[NetworkInterface, ...] = ()
         self._network: NetworkInterface | None = None
         self._idle: IdleTracker | None = None
@@ -110,18 +114,21 @@ class DesktopRuntime:
         try:
             values = await asyncio.to_thread(self._read_settings)
             if values is not None:
-                self._config, self._bind = values
+                self._config, self._bind, self._https = values
         except (OSError, ValueError, TypeError, KeyError) as exc:
             self._error = f"Could not load desktop settings: {exc}"
         self._publish()
 
-    def _read_settings(self) -> tuple[Config, str | None] | None:
+    def _read_settings(self) -> tuple[Config, str | None, bool] | None:
         try:
             values = json.loads(self._settings_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         return self._settings(
-            values["received_directory"], values["idle_timeout_seconds"], values["bind"]
+            values["received_directory"],
+            values["idle_timeout_seconds"],
+            values["bind"],
+            values.get("https", False),
         )
 
     def _settings(
@@ -129,7 +136,10 @@ class DesktopRuntime:
         received_directory: Path | str,
         idle_timeout_seconds: int,
         bind: str | None,
-    ) -> tuple[Config, str | None]:
+        https: bool,
+    ) -> tuple[Config, str | None, bool]:
+        if type(https) is not bool:
+            raise ValueError("HTTPS must be enabled or disabled")
         if not str(received_directory).strip():
             raise ValueError("Select a Received folder")
         if bind is not None and (
@@ -141,13 +151,14 @@ class DesktopRuntime:
             received_directory=Path(received_directory).expanduser().absolute(),
             idle_timeout_seconds=idle_timeout_seconds,
         )
-        return config, bind
+        return config, bind, https
 
-    def _save_settings(self, config: Config, bind: str | None) -> None:
+    def _save_settings(self, config: Config, bind: str | None, https: bool) -> None:
         values = {
             "received_directory": str(config.received_directory),
             "idle_timeout_seconds": config.idle_timeout_seconds,
             "bind": bind,
+            "https": https,
         }
         parent = self._settings_path.parent
         parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -175,6 +186,7 @@ class DesktopRuntime:
             self._devices = {device.id: self._devices[device.id] for device in devices}
         offer = self._pairing_offer
         observer = self._observer
+        tls = self._tls_identity
         messages = self._app[TEXT].messages() if self._app is not None else []
         snapshot = {
             "running": self._runner is not None,
@@ -200,6 +212,9 @@ class DesktopRuntime:
             "received_directory": str(self._config.received_directory),
             "idle_timeout_seconds": self._config.idle_timeout_seconds,
             "bind": self._bind,
+            "https": self._https,
+            "tls_fingerprint": tls.fingerprint if tls else None,
+            "tls_certificate_path": str(tls.root_certificate) if tls else None,
             "error": self._error
             or self._refresh_error
             or (observer and observer.error),
@@ -321,6 +336,12 @@ class DesktopRuntime:
         self._networks = await asyncio.to_thread(list_network_interfaces)
         network = select_network(self._bind, candidates=self._networks)
         host = network.address
+        https = self._https
+        identity = None
+        if https:
+            identity = await asyncio.to_thread(
+                prepare_tls, host, directory=self._tls_directory
+            )
         pairing = PairingManager(offer_ttl=self._offer_ttl)
         observer = TransferObserver(self._history, on_receive=self._received_file)
         device_status = DeviceStatus(self._outbox.database.with_name("devices"))
@@ -328,6 +349,7 @@ class DesktopRuntime:
             pairing,
             host=host,
             port=self._port,
+            https=https,
             config=self._config,
             on_paired=self._rotate_offer,
             outbox=self._outbox,
@@ -351,15 +373,19 @@ class DesktopRuntime:
         )
         try:
             await runner.setup()
-            await web.TCPSite(runner, host=host, port=self._port).start()
+            await web.TCPSite(
+                runner,
+                host=host,
+                port=self._port,
+                ssl_context=identity.context if identity else None,
+            ).start()
         except BaseException:
             await runner.cleanup()
             raise
         self._app, self._runner = app, runner
         self._idle, self._network, self._stop_reason = tracker, network, None
-        self._url = (
-            f"http://{host}:{self._port}" if self._port != 80 else f"http://{host}"
-        )
+        self._url = sharing_url(host, self._port, https=https)
+        self._tls_identity = identity
         self._pairing, self._observer = pairing, observer
         self._device_status = device_status
         self._rotate_offer()
@@ -386,6 +412,7 @@ class DesktopRuntime:
         finally:
             self._app = self._runner = self._pairing = self._pairing_offer = None
             self._url = None
+            self._tls_identity = None
             self._idle = self._network = None
             self._observer = None
             self._device_status = None
@@ -433,9 +460,11 @@ class DesktopRuntime:
         received_directory: Path | str,
         idle_timeout_seconds: int,
         bind: str | None = None,
+        *,
+        https: bool | None = None,
     ) -> Future:
         return self._submit(
-            self._configure, received_directory, idle_timeout_seconds, bind
+            self._configure, received_directory, idle_timeout_seconds, bind, https
         )
 
     async def _configure(
@@ -443,10 +472,16 @@ class DesktopRuntime:
         received_directory: Path | str,
         idle_timeout_seconds: int,
         bind: str | None,
+        https: bool | None,
     ) -> None:
-        config, bind = self._settings(received_directory, idle_timeout_seconds, bind)
-        await asyncio.to_thread(self._save_settings, config, bind)
-        self._config, self._bind = config, bind
+        config, bind, https = self._settings(
+            received_directory,
+            idle_timeout_seconds,
+            bind,
+            self._https if https is None else https,
+        )
+        await asyncio.to_thread(self._save_settings, config, bind, https)
+        self._config, self._bind, self._https = config, bind, https
         if self._idle is not None:
             self._idle.set_timeout(config.idle_timeout_seconds)
 

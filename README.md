@@ -83,7 +83,11 @@ Run `duet send "path/to/item"` on the PC. This adds the item to the local outbox
 
 For a source checkout, build the web bundle as described above, install the desktop extra with `python -m pip install -e ".[desktop]"`, then run `duet-desktop`. Click **Start sharing** to display the QR code and PIN. The Devices tab lets you revoke a phone. Use the Transfers tab to see active transfers and the Text tab to read messages from a phone. Search the History tab by all or part of a filename. It shows up to 100 of the most recent matches across saved transfers. Duet sends tray notifications when files arrive if the system tray supports notifications. You can also run `duet devices` and `duet history` in a terminal.
 
-Settings lets you choose the Received folder and idle timeout. Folder and bind-address changes apply the next time you start sharing. Close the window or use **Quit Duet** in its tray menu to stop sharing.
+Settings lets you choose the Received folder, idle timeout, network address and HTTPS. Folder, network address and HTTPS changes apply the next time you start sharing. Close the window or use **Quit Duet** in its tray menu to stop sharing.
+
+## Use HTTPS
+
+HTTP is the default. Enable **Use HTTPS** in the desktop app's **Settings** or run `duet serve --https`. After starting HTTPS sharing, choose **Trust this PC** in the desktop app to find the public certificate and copy its SHA-256 fingerprint. The CLI prints these details on the PC. Follow the [Android and iPhone trust guide](docs/https.md) before pairing.
 
 ## Use a PC hotspot
 
