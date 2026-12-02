@@ -14,8 +14,8 @@ The phone page shows uploads, files offered from the PC, and shared text.
 
 ## Install Duet
 
-- **Windows**. Download the installer artifact, unzip it and run the setup executable. Open Duet from the Start menu.
-- **Debian and Ubuntu**. Download and unzip the Linux artifact. Install the package with `sudo apt install ./<downloaded-file>.deb`, then open Duet from the application menu.
+- **Windows x64**. Download the installer artifact, unzip it and run the setup executable. Open Duet from the Start menu.
+- **Linux amd64**. Download and unzip the Linux artifact. From its folder, run `sudo apt install ./duet_0.1.0_amd64.deb`, then open Duet from the application menu. The package is built on Ubuntu 24.04 and requires glibc 2.39 or newer.
 
 Get the artifacts from a successful run of the packaging workflow. GitHub Actions requires sign-in to download workflow artifacts. See [Package Duet](https://github.com/Ahmed41022/Duet/actions/workflows/packages.yml).
 
@@ -88,6 +88,8 @@ Settings lets you choose the Received folder, idle timeout, network address and 
 ## Use HTTPS
 
 HTTP is the default. Enable **Use HTTPS** in the desktop app's **Settings** or run `duet serve --https`. After starting HTTPS sharing, choose **Trust this PC** in the desktop app to find the public certificate and copy its SHA-256 fingerprint. The CLI prints these details on the PC. Follow the [Android and iPhone trust guide](docs/https.md) before pairing.
+
+Once your phone trusts the PC, you can install Duet from Chrome on Android, send files or links from the share sheet, and tap to copy shared text. See the [phone sharing guide and device checklist](docs/mobile-share.md).
 
 ## Use a PC hotspot
 
