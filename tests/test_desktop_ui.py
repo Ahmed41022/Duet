@@ -9,10 +9,16 @@ from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
 from PySide6.QtGui import QDesktopServices  # noqa: E402
 from PySide6.QtWidgets import (
     QApplication,  # noqa: E402
+    QPushButton,  # noqa: E402
     QSystemTrayIcon,  # noqa: E402
 )
 
-from duet.gui.window import MainWindow, SettingsDialog, _pairing_qr_payload  # noqa: E402
+from duet.gui.window import (  # noqa: E402
+    MainWindow,
+    SettingsDialog,
+    TrustDialog,
+    _pairing_qr_payload,
+)
 
 
 class FakeBackend:
@@ -78,12 +84,17 @@ class FakeBackend:
         received, self.received = self.received, []
         return received
 
-    def configure(self, received_directory, idle_timeout_seconds, bind=None):
-        self.calls.append(("configure", received_directory, idle_timeout_seconds, bind))
+    def configure(
+        self, received_directory, idle_timeout_seconds, bind=None, *, https=False
+    ):
+        self.calls.append(
+            ("configure", received_directory, idle_timeout_seconds, bind, https)
+        )
         self.data.update(
             received_directory=received_directory,
             idle_timeout_seconds=idle_timeout_seconds,
             bind=bind,
+            https=https,
         )
 
 
@@ -122,6 +133,50 @@ def test_start_stop_qr_and_plain_address(window):
 def test_qr_encodes_token_only_in_fragment():
     target = _pairing_qr_payload("http://192.168.1.4:8765/?lang=en", "sensitive value")
     assert target == "http://192.168.1.4:8765/?lang=en#token=sensitive+value"
+
+
+def test_active_https_qr_and_trust_dialog(window, app, monkeypatch):
+    widget, backend = window
+    url = "https://192.168.123.254:43434"
+    fingerprint = ":".join(["AB"] * 32)
+    path = "C:/Duet/local data/tls/duet-root.cer"
+    token = "a" * 43
+    backend.data.update(
+        running=True,
+        url=url,
+        pin="123456",
+        token=token,
+        tls_fingerprint=fingerprint,
+        tls_certificate_path=path,
+    )
+    widget.show()
+    widget.resize(960, 680)
+    widget.refresh()
+    app.processEvents()
+    assert widget.size().width() == 960
+    assert widget.size().height() == 680
+    assert widget.trust_button.isVisible()
+    assert widget.address_label.text() == url
+    assert widget._qr_target == f"{url}#token={token}&fingerprint=" + "ab" * 32
+    qr = widget.qr_label.pixmap().toImage()
+    assert 160 <= qr.width() <= 190
+    assert qr.pixelColor(0, 0).name() == "#ffffff"
+    assert all(qr.pixelColor(x, 0).name() == "#ffffff" for x in range(qr.width()))
+
+    def verify(dialog):
+        assert dialog.certificate_path.text() == path
+        assert dialog.certificate_path.isReadOnly()
+        buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+        buttons["Copy fingerprint"].click()
+        assert app.clipboard().text() == fingerprint
+        buttons["Copy path"].click()
+        assert app.clipboard().text() == path
+        return dialog.DialogCode.Accepted
+
+    monkeypatch.setattr(TrustDialog, "exec", verify)
+    widget.trust_button.click()
+    widget.toggle_server()
+    assert widget.trust_button.isHidden()
 
 
 def test_snapshot_records_render_and_device_revocation(window):
@@ -239,11 +294,20 @@ def test_settings_apply_to_runtime(window, monkeypatch):
         dialog.directory.setText("C:/Duet/Incoming")
         dialog.timeout.setValue(1200)
         dialog.bind.setCurrentIndex(dialog.bind.findData("192.168.137.1"))
+        assert not dialog.https.isChecked()
+        dialog.https.setChecked(True)
         return dialog.DialogCode.Accepted
 
     monkeypatch.setattr(SettingsDialog, "exec", accept)
     widget.open_settings()
-    assert ("configure", "C:/Duet/Incoming", 1200, "192.168.137.1") in backend.calls
+    assert (
+        "configure",
+        "C:/Duet/Incoming",
+        1200,
+        "192.168.137.1",
+        True,
+    ) in backend.calls
+    assert SettingsDialog(backend.snapshot(), widget).https.isChecked()
 
 
 def test_open_received_creates_directory_on_click(window, tmp_path, monkeypatch):

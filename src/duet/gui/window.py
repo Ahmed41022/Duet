@@ -22,6 +22,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -100,12 +102,17 @@ def _format_bytes(value: Any) -> str:
     return "—"
 
 
-def _pairing_qr_payload(url: str, token: str | None) -> str:
+def _pairing_qr_payload(
+    url: str, token: str | None, fingerprint: str | None = None
+) -> str:
     """Keep the pairing token out of logs, clipboard-able address and HTTP query."""
     if not token:
         return url
     parts = urllib.parse.urlsplit(url)
-    fragment = urllib.parse.urlencode({"token": token})
+    fields = {"token": token}
+    if fingerprint:
+        fields["fingerprint"] = fingerprint.replace(":", "").lower()
+    fragment = urllib.parse.urlencode(fields)
     return urllib.parse.urlunsplit(
         (parts.scheme, parts.netloc, parts.path, parts.query, fragment)
     )
@@ -152,6 +159,15 @@ class SettingsDialog(QDialog):
             else:
                 self.bind.setCurrentText(current_bind)
         form.addRow("Network address", self.bind)
+        self.https = QCheckBox("Use HTTPS")
+        self.https.setChecked(bool(snapshot.get("https")))
+        form.addRow("Connection", self.https)
+        https_hint = _label(
+            "Applies the next time sharing starts. The phone must trust this PC's Duet certificate first.",
+            "muted",
+        )
+        https_hint.setWordWrap(True)
+        form.addRow(https_hint)
         layout.addLayout(form)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -167,6 +183,60 @@ class SettingsDialog(QDialog):
         )
         if selected:
             self.directory.setText(selected)
+
+
+class TrustDialog(QDialog):
+    """Show the public certificate and independent fingerprint on the PC."""
+
+    def __init__(self, certificate: str, fingerprint: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Trust this PC")
+        self.setMinimumWidth(490)
+        layout = QVBoxLayout(self)
+        guidance = _label(
+            "Copy the public certificate file to your phone over a trusted channel. "
+            "Compare its SHA-256 fingerprint with the value below before trusting it. "
+            "Then open the HTTPS address and pair."
+        )
+        guidance.setWordWrap(True)
+        layout.addWidget(guidance)
+        layout.addWidget(_label("Root certificate SHA-256", "section"))
+        octets = fingerprint.split(":")
+        fingerprint_label = _label(
+            ":".join(octets[:16]) + ":\n" + ":".join(octets[16:])
+        )
+        fingerprint_label.setStyleSheet("font-family:Consolas, monospace")
+        layout.addWidget(fingerprint_label)
+        copy_fingerprint = QPushButton("Copy fingerprint")
+        copy_fingerprint.clicked.connect(
+            lambda: QApplication.clipboard().setText(fingerprint)
+        )
+        layout.addWidget(copy_fingerprint, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(_label("Public certificate file", "section"))
+        self.certificate_path = QLineEdit(certificate)
+        self.certificate_path.setReadOnly(True)
+        self.certificate_path.setCursorPosition(0)
+        row = QHBoxLayout()
+        row.addWidget(self.certificate_path, 1)
+        copy_path = QPushButton("Copy path")
+        copy_path.clicked.connect(lambda: QApplication.clipboard().setText(certificate))
+        row.addWidget(copy_path)
+        layout.addLayout(row)
+        note = _label(
+            "Installing a root certificate grants trust on the phone. Only install a certificate "
+            "you verified from this PC. Remove it when you finish using HTTPS sharing.",
+            "muted",
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        guide = _label(
+            '<a href="https://github.com/Ahmed41022/Duet/blob/main/docs/https.md">Android and iPhone trust guide</a>'
+        )
+        guide.setOpenExternalLinks(True)
+        layout.addWidget(guide)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
 
 
 class MainWindow(QMainWindow):
@@ -223,8 +293,8 @@ class MainWindow(QMainWindow):
         connection_body = QHBoxLayout()
         self.qr_label = QLabel("Start sharing to create a pairing QR code")
         self.qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.qr_label.setMinimumSize(190, 190)
-        self.qr_label.setMaximumSize(210, 210)
+        self.qr_label.setFixedSize(210, 210)
+        self.qr_label.setWordWrap(True)
         self.qr_label.setStyleSheet(
             "background:#f5f7fb;border-radius:10px;color:#78849a;padding:10px"
         )
@@ -251,6 +321,10 @@ class MainWindow(QMainWindow):
         guide_button = QPushButton("Network and firewall guide")
         guide_button.clicked.connect(self.show_network_guide)
         link_col.addWidget(guide_button)
+        self.trust_button = QPushButton("Trust this PC")
+        self.trust_button.clicked.connect(self.show_trust_guide)
+        self.trust_button.hide()
+        link_col.addWidget(self.trust_button)
         link_col.addStretch(1)
         connection_body.addLayout(link_col, 1)
         connection_layout.addLayout(connection_body)
@@ -448,11 +522,15 @@ class MainWindow(QMainWindow):
             self.tray_toggle.setText("Stop sharing" if running else "Start sharing")
         url = snapshot.get("url")
         token = snapshot.get("token")
+        fingerprint = snapshot.get("tls_fingerprint")
+        self.trust_button.setVisible(
+            bool(running and fingerprint and snapshot.get("tls_certificate_path"))
+        )
         self.address_label.setText(str(url) if running and url else "Not running")
         pin = snapshot.get("pin")
         self.pin_label.setText(f"PIN  {pin}" if running and pin else "PIN  —")
         self._render_qr(
-            str(url), str(token) if token else None
+            str(url), str(token) if token else None, fingerprint
         ) if running and url else self._clear_qr()
         self.received_label.setText(
             f"Received folder: {snapshot.get('received_directory') or '—'}"
@@ -484,18 +562,23 @@ class MainWindow(QMainWindow):
         if error:
             self._show_error(str(error))
 
-    def _render_qr(self, url: str, token: str | None) -> None:
-        target = _pairing_qr_payload(url, token)
+    def _render_qr(
+        self, url: str, token: str | None, fingerprint: str | None = None
+    ) -> None:
+        target = _pairing_qr_payload(url, token, fingerprint)
         if target == self._qr_target:
             return
         try:
             import qrcode
 
-            qr = qrcode.QRCode(border=4, box_size=6)
+            qr = qrcode.QRCode(border=4)
             qr.add_data(target)
             qr.make(fit=True)
             matrix = qr.get_matrix()
-            image = QImage(len(matrix) * 6, len(matrix) * 6, QImage.Format.Format_RGB32)
+            # Paint each QR module as a whole number of pixels and keep its quiet zone.
+            module = 190 // len(matrix)
+            side = len(matrix) * module
+            image = QImage(side, side, QImage.Format.Format_RGB32)
             image.fill(QColor("white"))
             painter = QPainter(image)
             painter.setPen(Qt.PenStyle.NoPen)
@@ -503,16 +586,9 @@ class MainWindow(QMainWindow):
             for y, line in enumerate(matrix):
                 for x, dark in enumerate(line):
                     if dark:
-                        painter.drawRect(x * 6, y * 6, 6, 6)
+                        painter.drawRect(x * module, y * module, module, module)
             painter.end()
-            self.qr_label.setPixmap(
-                QPixmap.fromImage(image).scaled(
-                    190,
-                    190,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
+            self.qr_label.setPixmap(QPixmap.fromImage(image))
             self._qr_target = target
         except Exception:
             self.qr_label.setPixmap(QPixmap())
@@ -727,8 +803,15 @@ class MainWindow(QMainWindow):
                 dialog.directory.text().strip(),
                 dialog.timeout.value(),
                 bind=bind,
+                https=dialog.https.isChecked(),
             )
             self.refresh()
+
+    def show_trust_guide(self) -> None:
+        certificate = self._last_snapshot.get("tls_certificate_path")
+        fingerprint = self._last_snapshot.get("tls_fingerprint")
+        if certificate and fingerprint:
+            TrustDialog(certificate, fingerprint, self).exec()
 
     def show_network_guide(self) -> None:
         QMessageBox.information(
@@ -737,7 +820,7 @@ class MainWindow(QMainWindow):
             "Keep this PC and your phone on the same Wi-Fi, or turn on the PC's mobile hotspot and connect your phone to it. "
             "If several adapters are active, choose the matching private address in Settings; Automatic is recommended.\n\n"
             "On Windows, allow Duet on private networks when the firewall asks. Avoid public or shared Wi-Fi for sensitive transfers. "
-            "Duet uses local HTTP in this release. iPhone and Android use the phone's browser; no phone app is needed.",
+            "Duet uses local HTTP by default. To use HTTPS, enable it in Settings, start sharing, then choose Trust this PC.",
         )
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt virtual method

@@ -1,10 +1,14 @@
 import asyncio
 import hashlib
+import json
 import socket
+import ssl
 import time
 
 import pytest
 from aiohttp import ClientSession, CookieJar, web
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 import duet.desktop_runtime as runtime_module
 from duet.core.history import HistoryStore, TransferObserver
@@ -146,6 +150,106 @@ def test_runtime_control_and_http_activity(tmp_path, monkeypatch):
             "download": 4,
         }
         assert reopened.take_received() == []
+    finally:
+        reopened.close()
+
+
+def test_https_preferences_take_effect_on_next_start_and_survive_restart(
+    tmp_path, monkeypatch
+):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    host = "192.168.123.45"
+    site = web.TCPSite
+    network = runtime_module.NetworkInterface("Wi-Fi", host, "wifi", "private")
+    monkeypatch.setattr(runtime_module, "list_network_interfaces", lambda: (network,))
+    monkeypatch.setattr(runtime_module, "is_address_assigned", lambda _: True)
+    monkeypatch.setattr(
+        runtime_module.web,
+        "TCPSite",
+        lambda runner, host, **kwargs: site(runner, "127.0.0.1", **kwargs),
+    )
+    received = tmp_path / "Received"
+    settings_path = tmp_path / "desktop.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "received_directory": str(received),
+                "idle_timeout_seconds": 123,
+                "bind": host,
+            }
+        )
+    )
+
+    async def check_https(state):
+        certificate = x509.load_der_x509_certificate(
+            (tmp_path / "tls" / "duet-root.cer").read_bytes()
+        )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.verify_flags |= ssl.VERIFY_X509_STRICT
+        context.load_verify_locations(
+            cadata=certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
+        )
+        url = f"https://127.0.0.1:{port}"
+        async with ClientSession(headers={"Host": f"{host}:{port}"}) as client:
+            async with client.post(
+                f"{url}/api/pair",
+                ssl=context,
+                server_hostname=host,
+                json={"token": state["token"]},
+                headers={"Origin": state["url"]},
+            ) as response:
+                assert response.status == 200
+                assert response.cookies["duet_session"]["secure"]
+            async with client.get(
+                f"{url}/root-private.pem", ssl=context, server_hostname=host
+            ) as response:
+                assert response.status == 404
+
+    runtime = DesktopRuntime(data_directory=tmp_path, port=port)
+    try:
+        assert not runtime.snapshot()["running"]
+        runtime.start().result(5)
+        state = runtime.snapshot()
+        assert state["bind"] == host
+        assert state["url"] == f"http://{host}:{port}"
+        assert not state["https"]
+        assert not (tmp_path / "tls").exists()
+
+        runtime.configure(received, 123, host, https=True).result(5)
+        state = runtime.snapshot()
+        assert state["https"]
+        assert state["url"] == f"http://{host}:{port}"
+        assert state["tls_fingerprint"] is None
+        assert json.loads(settings_path.read_text())["https"] is True
+        runtime.stop().result(5)
+        runtime.start().result(5)
+
+        state = runtime.snapshot()
+        assert state["url"] == f"https://{host}:{port}"
+        assert state["tls_certificate_path"] == str(tmp_path / "tls" / "duet-root.cer")
+        fingerprint = state["tls_fingerprint"]
+        assert len(fingerprint.split(":")) == 32
+        asyncio.run(check_https(state))
+    finally:
+        runtime.close()
+
+    reopened = DesktopRuntime(data_directory=tmp_path, port=port)
+    try:
+        state = _wait_for(reopened, lambda s: s["https"])
+        assert not state["running"]
+        reopened.start().result(5)
+        state = reopened.snapshot()
+        assert state["tls_fingerprint"] == fingerprint
+        asyncio.run(check_https(state))
+        reopened.configure(received, 123, host, https=False).result(5)
+        assert reopened.snapshot()["url"] == f"https://{host}:{port}"
+        reopened.stop().result(5)
+        assert reopened.snapshot()["tls_fingerprint"] is None
+        reopened.start().result(5)
+        assert reopened.snapshot()["url"] == f"http://{host}:{port}"
     finally:
         reopened.close()
 
