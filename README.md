@@ -95,6 +95,7 @@ Choose which features to enable for each paired Android phone.
 
 - [Sync clipboard text and receive files or links](docs/companion-sharing.md)
 - [Filter, reply to and dismiss notifications](docs/companion-notifications.md)
+- [Check battery, find devices and control playback](docs/companion-controls.md)
 
 ## Use HTTPS
 

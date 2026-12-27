@@ -30,6 +30,10 @@ The [KDE Connect packet reference](https://invent.kde.org/network/kdeconnect-met
 
 Duet uses the [KDE Connect notification packets](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md#kdeconnectnotification) for delivery, cancellation and replies. The notification ID identifies a dismissal. A separate requestReplyId authorizes an inline reply. Duet keeps both in memory and sends generic text to the system tray.
 
+## Check battery, find devices and control playback
+
+The [KDE Connect protocol reference](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md) defines battery updates, Find My Phone requests and MPRIS messages. Duet exposes the current PC session as one player. Commands are limited to play, pause, play/pause and next.
+
 ## Verification
 
 The automated suite runs a simulated phone using real UDP and TCP sockets on loopback and an independent Python TLS implementation. It checks discovery, both control TLS directions, pairing and rejection, capability filtering, exact certificate matching, automatic reconnect, offline revocation, and payload authentication. Verification on a real Android device and physical Windows and Linux LAN discovery is still pending.
