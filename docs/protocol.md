@@ -26,6 +26,10 @@ Plugin packets are routed using the intersection of each side's advertised capab
 
 The [KDE Connect packet reference](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md) describes the clipboard, clipboard connect and share request packets. Duet treats received URLs as text and streams files through a separate authenticated payload connection. The Android share stream has no offset negotiation. Use Browser Sharing for resumable uploads.
 
+## Filter, reply to and dismiss notifications
+
+Duet uses the [KDE Connect notification packets](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md#kdeconnectnotification) for delivery, cancellation and replies. The notification ID identifies a dismissal. A separate requestReplyId authorizes an inline reply. Duet keeps both in memory and sends generic text to the system tray.
+
 ## Verification
 
 The automated suite runs a simulated phone using real UDP and TCP sockets on loopback and an independent Python TLS implementation. It checks discovery, both control TLS directions, pairing and rejection, capability filtering, exact certificate matching, automatic reconnect, offline revocation, and payload authentication. Verification on a real Android device and physical Windows and Linux LAN discovery is still pending.

@@ -94,6 +94,7 @@ On iPhone, use **Browser Sharing** for files and text. See the [Android setup an
 Choose which features to enable for each paired Android phone.
 
 - [Sync clipboard text and receive files or links](docs/companion-sharing.md)
+- [Filter, reply to and dismiss notifications](docs/companion-notifications.md)
 
 ## Use HTTPS
 
