@@ -50,6 +50,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from duet.gui.companion import CompanionPanel
+from duet.gui.companion_features import register_panels
+
 _STYLE = """
 QMainWindow, QDialog { background: #f4f6fa; color: #172033; }
 QWidget { font-family: 'Segoe UI', 'Inter', sans-serif; font-size: 10pt; }
@@ -414,7 +417,16 @@ class MainWindow(QMainWindow):
         right.addLayout(bottom)
         columns.addLayout(right, 6)
         root.addLayout(columns, 1)
-        self.setCentralWidget(central)
+        if hasattr(self.backend, "companion_start"):
+            self.mode_tabs = QTabWidget()
+            self.mode_tabs.addTab(central, "Browser Sharing")
+            self.companion_panel = CompanionPanel(self.backend)
+            register_panels(self.companion_panel, self.backend)
+            self.mode_tabs.addTab(self.companion_panel, "Android Companion")
+            self.setCentralWidget(self.mode_tabs)
+        else:
+            self.companion_panel = None
+            self.setCentralWidget(central)
 
     @staticmethod
     def _make_table(headers: list[str]) -> QTableWidget:
@@ -499,6 +511,8 @@ class MainWindow(QMainWindow):
             self._show_error(str(exc))
             return
         self._last_snapshot = snapshot
+        if self.companion_panel is not None:
+            self.companion_panel.refresh(snapshot.get("companion"))
         running = bool(snapshot.get("running"))
         self.send_text_button.setEnabled(running)
         if running:

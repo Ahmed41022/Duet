@@ -5,10 +5,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QTimer  # noqa: E402
 from PySide6.QtGui import QDesktopServices  # noqa: E402
 from PySide6.QtWidgets import (
     QApplication,  # noqa: E402
+    QCheckBox,  # noqa: E402
+    QLabel,  # noqa: E402
     QPushButton,  # noqa: E402
     QSystemTrayIcon,  # noqa: E402
 )
@@ -373,3 +375,88 @@ with patch.object(MainWindow, "show", show_then_exit):
 assert len(workers) == 1 and not workers[0].is_alive()
 """
     subprocess.run([sys.executable, "-c", driver, action], check=True, timeout=30)
+
+
+def test_companion_panel_usable_at_minimum_size(app):
+    backend = FakeBackend()
+    backend.companion_start = lambda address: backend.calls.append(
+        ("discovery", address)
+    )
+    backend.companion_accept_pair = lambda device_id: backend.calls.append(
+        ("approve", device_id)
+    )
+    phone = {
+        "name": "Test phone",
+        "device_id": "phone",
+        "connected": True,
+        "paired": False,
+        "pairing": "inbound",
+        "verification_code": "651282",
+    }
+    companion = {
+        "running": True,
+        "address": "192.168.4.2",
+        "devices": [phone],
+        "networks": [{"name": "Wi-Fi", "address": "192.168.4.2"}],
+    }
+    backend.data["companion"] = companion
+    window = MainWindow(backend, poll_interval_ms=60_000)
+    try:
+        window.resize(960, 680)
+        panel = window.companion_panel
+        observed = []
+        selected = []
+        panel.add_observer(observed.append)
+        for index in range(5):
+            feature_panel = QLabel(f"Feature panel {index}")
+            feature_panel.setMinimumHeight(230)
+            panel.add_feature_panel(
+                f"Panel {index}", feature_panel, on_device=selected.append
+            )
+        window.mode_tabs.setCurrentWidget(panel)
+        window.show()
+        window.refresh()
+        app.processEvents()
+        assert window.width() == 960 and window.height() == 680
+        assert "“Test phone”" in panel.code.text()
+        assert "651282" in panel.code.text()
+        panel._actions["accept_pair"].click()
+        assert backend.calls[-1] == ("approve", "phone")
+        assert not backend.data["running"]
+
+        phone.update(
+            paired=True,
+            pairing=None,
+            verification_code=None,
+            features={
+                f"feature-{index}": {
+                    "title": f"Usable feature {index}",
+                    "supported": True,
+                    "enabled": False,
+                    "state": None,
+                }
+                for index in range(9)
+            },
+        )
+        window.refresh()
+        app.processEvents()
+        assert panel.feature_tabs.isVisible()
+        assert panel.feature_tabs.currentWidget().height() >= 230
+        assert selected[-1]["device_id"] == "phone"
+        assert len(observed[-1][0]["features"]) == 9
+        dialog_contents = []
+
+        def close_features():
+            dialog = app.activeModalWidget()
+            dialog_contents.extend(dialog.findChildren(QCheckBox))
+            dialog.close()
+
+        QTimer.singleShot(0, close_features)
+        panel.feature_settings.click()
+        assert len(dialog_contents) == 9
+        companion.update(running=False, devices=[], address=None)
+        window.refresh()
+        assert observed[-1] == []
+        assert selected[-1] is None
+    finally:
+        window.close()
