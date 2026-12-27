@@ -22,6 +22,10 @@ Pairing starts with an explicit request on one device and requires acceptance on
 
 Plugin packets are routed using the intersection of each side's advertised capabilities. For an incoming payload, the receiver connects to the authenticated control peer address on the advertised TCP port in 1739–1764 and acts as the TLS client. Duet compares the peer certificate with the control peer's stored pin before passing bytes to the plugin. The receiving plugin streams the declared number of bytes. It should commit any resulting file only after a successful transfer.
 
+## Clipboard and received shares
+
+The [KDE Connect packet reference](https://invent.kde.org/network/kdeconnect-meta/-/blob/master/protocol.md) describes the clipboard, clipboard connect and share request packets. Duet treats received URLs as text and streams files through a separate authenticated payload connection. The Android share stream has no offset negotiation. Use Browser Sharing for resumable uploads.
+
 ## Verification
 
 The automated suite runs a simulated phone using real UDP and TCP sockets on loopback and an independent Python TLS implementation. It checks discovery, both control TLS directions, pairing and rejection, capability filtering, exact certificate matching, automatic reconnect, offline revocation, and payload authentication. Verification on a real Android device and physical Windows and Linux LAN discovery is still pending.
