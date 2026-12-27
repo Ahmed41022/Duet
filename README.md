@@ -85,6 +85,12 @@ For a source checkout, build the web bundle as described above, install the desk
 
 Settings lets you choose the Received folder, idle timeout, network address and HTTPS. Folder, network address and HTTPS changes apply the next time you start sharing. Close the window or use **Quit Duet** in its tray menu to stop sharing.
 
+## Pair an Android phone with KDE Connect
+
+Open **Android Companion** in the desktop app, then choose **Start discovery** on a trusted private network. On the same network, open KDE Connect on Android and request pairing from either device. Compare the verification code and approve on the device that received the request. Use **Stop discovery** to disconnect companion devices, or **Unpair** to remove a saved device.
+
+On iPhone, use **Browser Sharing** for files and text. See the [Android setup and pairing checklist](docs/companion.md) for troubleshooting and device verification.
+
 ## Use HTTPS
 
 HTTP is the default. Enable **Use HTTPS** in the desktop app's **Settings** or run `duet serve --https`. After starting HTTPS sharing, choose **Trust this PC** in the desktop app to find the public certificate and copy its SHA-256 fingerprint. The CLI prints these details on the PC. Follow the [Android and iPhone trust guide](docs/https.md) before pairing.

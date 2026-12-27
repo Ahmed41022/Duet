@@ -15,6 +15,8 @@ from tempfile import NamedTemporaryFile
 
 from aiohttp import web
 
+from duet.companion_desktop import CompanionFeature, DesktopCompanion
+from duet.companion_features import default_features
 from duet.core._idle import IdleTracker
 from duet.core._network import (
     NetworkInterface,
@@ -44,6 +46,8 @@ class DesktopRuntime:
         data_directory: Path | None = None,
         port: int = 8765,
         offer_ttl: float = 600,
+        companion_features: tuple[CompanionFeature, ...] | None = None,
+        companion_factory: Callable | None = None,
     ) -> None:
         if not 1 <= port <= 65535:
             raise ValueError("Port must be between 1 and 65535")
@@ -59,6 +63,16 @@ class DesktopRuntime:
         self._outbox = Outbox(data / "outbox.sqlite3")
         self._history = HistoryStore(data / "history.sqlite3")
         self._config = config or Config()
+        self._companion_observer = TransferObserver(
+            self._history, on_receive=self._received_file
+        )
+        self._companion = DesktopCompanion(
+            data / "companion",
+            self._config,
+            default_features() if companion_features is None else companion_features,
+            self._companion_observer,
+            companion_factory,
+        )
         self._port = port
         self._offer_ttl = offer_ttl
         self._bind: str | None = None
@@ -99,9 +113,10 @@ class DesktopRuntime:
         asyncio.set_event_loop(self._loop)
         self._commands = asyncio.Lock()
         self._storage_lock = asyncio.Lock()
+        self._companion_commands = asyncio.Lock()
         self._initialized = self._loop.create_task(self._load_settings())
-        self._discovery = self._loop.create_task(self._discover_networks())
         self._refresh = self._loop.create_task(self._refresh_storage())
+        self._companion_monitor = self._loop.create_task(self._monitor_companion())
         self._tick = self._loop.create_task(self._publish_periodically())
         try:
             self._loop.run_forever()
@@ -115,6 +130,7 @@ class DesktopRuntime:
             values = await asyncio.to_thread(self._read_settings)
             if values is not None:
                 self._config, self._bind, self._https = values
+                self._companion.config = self._config
         except (OSError, ValueError, TypeError, KeyError) as exc:
             self._error = f"Could not load desktop settings: {exc}"
         self._publish()
@@ -190,11 +206,13 @@ class DesktopRuntime:
         messages = self._app[TEXT].messages() if self._app is not None else []
         snapshot = {
             "running": self._runner is not None,
+            "companion": self._companion.snapshot(self._networks),
             "url": self._url,
             "pin": offer.pin if offer else None,
             "token": offer.token if offer else None,
             "devices": [dict(device) for device in self._devices.values()],
-            "transfers": observer.active() if observer else [],
+            "transfers": (observer.active() if observer else [])
+            + self._companion_observer.active(),
             "history": self._history_rows,
             "history_query": self._displayed_history_query,
             "outbox": self._outbox_rows,
@@ -217,7 +235,8 @@ class DesktopRuntime:
             "tls_certificate_path": str(tls.root_certificate) if tls else None,
             "error": self._error
             or self._refresh_error
-            or (observer and observer.error),
+            or (observer and observer.error)
+            or self._companion_observer.error,
             "network_name": self._network.name if self._network else None,
             "network_is_public": self._network.profile == "public"
             if self._network
@@ -246,6 +265,99 @@ class DesktopRuntime:
         except OSError:
             self._networks = ()
         self._publish()
+
+    async def _monitor_companion(self) -> None:
+        next_refresh = 0.0
+        while True:
+            now = time.monotonic()
+            if now >= next_refresh:
+                await self._discover_networks()
+                next_refresh = time.monotonic() + 6
+            if self._companion.address:
+                async with self._companion_commands:
+                    try:
+                        await self._companion.check_address(self._networks)
+                    except OSError:
+                        await self._companion.stop()
+                        self._companion.error = (
+                            "Could not verify the selected private network."
+                        )
+                    self._publish()
+            await asyncio.sleep(1)
+
+    async def _companion_command(self, action, args) -> None:
+        await asyncio.shield(self._initialized)
+        async with self._companion_commands:
+            self._companion.error = None
+            try:
+                await action(*args)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self._companion.error = str(exc) or "Companion operation failed."
+            finally:
+                self._publish()
+
+    def _submit_companion(self, action, *args) -> Future:
+        with self._submission_lock:
+            if self._closed:
+                raise RuntimeError("The desktop runtime has closed")
+            return asyncio.run_coroutine_threadsafe(
+                self._companion_command(action, args), self._loop
+            )
+
+    def companion_start(self, bind: str | None = None) -> Future:
+        return self._submit_companion(self._start_companion, bind)
+
+    async def _start_companion(self, bind: str | None) -> None:
+        await self._discover_networks()
+        if bind is None and not self._companion.snapshot(self._networks)["networks"]:
+            raise ValueError(
+                "Connect to a trusted private network before starting discovery."
+            )
+        await self._companion.start(bind, self._networks)
+
+    def companion_stop(self) -> Future:
+        return self._submit_companion(self._companion.stop)
+
+    def companion_refresh(self) -> Future:
+        return self._submit_companion(self._refresh_companion)
+
+    async def _refresh_companion(self) -> None:
+        await self._discover_networks()
+        await self._companion.check_address(self._networks)
+        if self._companion.address:
+            await self._companion.discover()
+
+    def companion_request_pair(self, device_id: str) -> Future:
+        return self._submit_companion(self._companion.request_pair, device_id)
+
+    def companion_accept_pair(self, device_id: str) -> Future:
+        return self._submit_companion(self._companion.accept_pair, device_id)
+
+    def companion_reject_pair(self, device_id: str) -> Future:
+        return self._submit_companion(self._companion.reject_pair, device_id)
+
+    def companion_unpair(self, device_id: str) -> Future:
+        return self._submit_companion(self._companion.unpair, device_id)
+
+    def companion_set_feature(self, device_id: str, key: str, enabled: bool) -> Future:
+        return self._submit_companion(
+            self._companion.set_feature, device_id, key, enabled
+        )
+
+    def companion_send(self, device_id: str, key: str, packet) -> Future:
+        return self._submit_companion(
+            self._companion.send_feature, device_id, key, packet
+        )
+
+    def companion_action(
+        self, device_id: str, key: str, action: str, data=None
+    ) -> Future:
+        return self._submit_companion(
+            self._companion.action, device_id, key, action, data
+        )
+
+    def companion_feature(self, key: str) -> CompanionFeature | None:
+        return self._companion.feature(key)
 
     async def _refresh_storage(self) -> None:
         while True:
@@ -482,6 +594,7 @@ class DesktopRuntime:
         )
         await asyncio.to_thread(self._save_settings, config, bind, https)
         self._config, self._bind, self._https = config, bind, https
+        self._companion.config = config
         if self._idle is not None:
             self._idle.set_timeout(config.idle_timeout_seconds)
 
@@ -491,12 +604,17 @@ class DesktopRuntime:
             try:
                 await self._stop()
             finally:
-                self._discovery.cancel()
+                self._companion_monitor.cancel()
                 self._refresh.cancel()
                 self._tick.cancel()
                 await asyncio.gather(
-                    self._discovery, self._refresh, self._tick, return_exceptions=True
+                    self._companion_monitor,
+                    self._refresh,
+                    self._tick,
+                    return_exceptions=True,
                 )
+                async with self._companion_commands:
+                    await self._companion.stop()
                 self._publish()
 
     def close(self) -> None:
