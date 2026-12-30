@@ -91,6 +91,12 @@ Open **Android Companion** in the desktop app, then choose **Start discovery** o
 
 On iPhone, use **Browser Sharing** for files and text. See the [Android setup and pairing checklist](docs/companion.md) for troubleshooting and device verification.
 
+Choose which features to enable for each paired Android phone.
+
+- [Sync clipboard text and receive files or links](docs/companion-sharing.md)
+- [Filter, reply to and dismiss notifications](docs/companion-notifications.md)
+- [Check battery, find devices and control playback](docs/companion-controls.md)
+
 ## Use HTTPS
 
 HTTP is the default. Enable **Use HTTPS** in the desktop app's **Settings** or run `duet serve --https`. After starting HTTPS sharing, choose **Trust this PC** in the desktop app to find the public certificate and copy its SHA-256 fingerprint. The CLI prints these details on the PC. Follow the [Android and iPhone trust guide](docs/https.md) before pairing.
