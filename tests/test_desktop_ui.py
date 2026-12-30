@@ -379,6 +379,7 @@ assert len(workers) == 1 and not workers[0].is_alive()
 
 def test_companion_panel_usable_at_minimum_size(app):
     backend = FakeBackend()
+    backend.companion_feature = lambda key: None
     backend.companion_start = lambda address: backend.calls.append(
         ("discovery", address)
     )
